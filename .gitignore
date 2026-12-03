@@ -1,0 +1,8 @@
+node_modules/
+dist/
+src-tauri/target/
+.DS_Store
+*.log
+
+# lock-файлы коммитятся: они фиксируют воспроизводимую сборку.
+# Не добавляйте сюда Cargo.lock и package-lock.json.

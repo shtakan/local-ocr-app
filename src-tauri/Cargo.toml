@@ -1,0 +1,28 @@
+[package]
+name = "local-ocr-app"
+version = "0.1.0"
+description = "Local OCR desktop app powered by Ollama"
+authors = ["Local OCR"]
+edition = "2021"
+
+[lib]
+name = "local_ocr_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-http = "2"
+# У tauri-plugin-opener нет необязательных фич: крейт подключается целиком.
+tauri-plugin-opener = "2"
+# Клиент нужен для проверки /api/tags и потокового pull из Rust.
+# TLS-бэкенд выбран один — rustls: не требует системного OpenSSL, одинаково
+# собирается на Windows/macOS/Linux. native-tls не подключаем, чтобы не тянуть
+# второй бэкенд и не зависеть от системного хранилища сертификатов.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+# Разбор потока NDJSON построчно.
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

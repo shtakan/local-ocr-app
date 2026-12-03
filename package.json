@@ -1,0 +1,35 @@
+{
+  "name": "local-ocr-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local OCR desktop app: image to JSON via Ollama + Qwen2.5-VL",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml -- --check",
+    "clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "check": "npm run fmt && npm run clippy && npm run format:check && npm run lint && npm run test:rust && npm run test:all",
+    "test": "node --test \"test/*.test.js\"",
+    "test:all": "node --test \"test/*.test.js\"",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "smoke": "node test/ollama-smoke.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-http": "^2.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tauri-apps/cli": "^2.0.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.1",
+    "vite": "^8.4.1"
+  }
+}
