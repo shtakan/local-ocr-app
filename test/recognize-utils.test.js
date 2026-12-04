@@ -7,7 +7,7 @@ import {
   UiError,
   assertBase64Size,
   canRecognize,
-  httpError,
+  mapRecognizeErrorToUiError,
   sanitizeTechnical,
   validateFile,
 } from "../src/recognize-utils.js";
@@ -77,31 +77,71 @@ test("sanitizeTechnical strips control characters and truncates at 160", functio
   assert.equal(sanitizeTechnical(undefined), "");
 });
 
-test("httpError maps 404 to the missing-model message", function () {
-  const error = httpError(404, { error: "model 'qwen2.5vl:7b' not found" }, "raw");
+test("mapRecognizeErrorToUiError maps http_404 to the missing-model message", function () {
+  const error = mapRecognizeErrorToUiError({
+    status: 404,
+    code: "http_404",
+    message: "model 'qwen2.5vl:7b' not found",
+  });
   assert.ok(error instanceof UiError);
   assert.equal(error.title, "Модель qwen2.5vl:7b не найдена");
   assert.match(error.detail, /ollama pull qwen2\.5vl:7b/);
   assert.match(error.tech, /^HTTP_404/);
 });
 
-test("httpError maps 500 with an empty error field to a generic message", function () {
-  const error = httpError(500, { error: "" }, "internal failure");
-  assert.equal(error.title, "Ollama вернула ошибку (HTTP 500)");
-  assert.equal(error.detail, "Сервер вернул пустой ответ.");
-  assert.equal(error.tech, "HTTP_500 · internal failure");
+test("mapRecognizeErrorToUiError maps http_403 to the OLLAMA_ORIGINS hint", function () {
+  const error = mapRecognizeErrorToUiError({
+    status: 403,
+    code: "http_403",
+    message: "origin not allowed",
+  });
+  assert.equal(error.title, "Ollama отклонила запрос (403)");
+  assert.match(error.detail, /OLLAMA_ORIGINS/);
+  assert.equal(error.tech, "HTTP_403 · origin not allowed");
 });
 
-test("httpError tolerates a null payload", function () {
-  const error = httpError(500, null, "");
-  assert.equal(error.title, "Ollama вернула ошибку (HTTP 500)");
-  assert.equal(error.detail, "Сервер вернул пустой ответ.");
-  assert.match(error.tech, /^HTTP_500/);
+test("mapRecognizeErrorToUiError maps transport failures", function () {
+  const connection = mapRecognizeErrorToUiError({
+    status: null,
+    code: "connection_refused",
+    message: "connection refused",
+  });
+  assert.equal(connection.title, "Проверьте, запущен ли Ollama");
+  assert.match(connection.detail, /ollama serve/);
+  assert.match(connection.tech, /^E_CONNECTION/);
+
+  const timeout = mapRecognizeErrorToUiError({
+    status: null,
+    code: "timeout",
+    message: "",
+  });
+  assert.equal(timeout.title, "Ollama не ответила за 5 минут");
+  assert.equal(timeout.tech, "E_TIMEOUT");
 });
 
-test("httpError sanitizes a server message with a path", function () {
-  const error = httpError(500, { error: "boom at C:\\tmp\\secret.txt" }, "raw");
-  assert.equal(error.detail, "boom at <path>");
+test("mapRecognizeErrorToUiError keeps http_500 generic and sanitized", function () {
+  const empty = mapRecognizeErrorToUiError({ status: 500, code: "http_500", message: "" });
+  assert.equal(empty.title, "Ollama вернула ошибку (HTTP 500)");
+  assert.equal(empty.detail, "Сервер вернул пустой ответ.");
+  assert.equal(empty.tech, "HTTP_500");
+
+  const withPath = mapRecognizeErrorToUiError({
+    status: 500,
+    code: "http_500",
+    message: "boom at C:\\tmp\\secret.txt",
+  });
+  assert.equal(withPath.detail, "boom at <path>");
+});
+
+test("mapRecognizeErrorToUiError falls back to a generic error", function () {
+  const unknown = mapRecognizeErrorToUiError({ status: null, code: "weird", message: "" });
+  assert.equal(unknown.title, "Ollama вернула ошибку");
+  assert.equal(unknown.detail, "Неизвестная ошибка распознавания.");
+  assert.equal(unknown.tech, "E_RECOGNIZE · weird");
+
+  const empty = mapRecognizeErrorToUiError(null);
+  assert.equal(empty.title, "Ollama вернула ошибку");
+  assert.equal(empty.tech, "E_RECOGNIZE");
 });
 
 test("canRecognize requires a file and an idle state", function () {

@@ -1,6 +1,7 @@
 /**
  * Чистые функции распознавания: валидация файла, лимит Base64,
- * санитайзер технических сообщений и маппинг HTTP-ошибок Ollama.
+ * санитайзер технических сообщений и маппинг ошибок Rust-команды
+ * recognize_image в сообщения интерфейса.
  *
  * Модуль не обращается к DOM, Tauri и сети, поэтому его ветки
  * покрываются обычными тестами `node --test`.
@@ -82,25 +83,70 @@ export function sanitizeTechnical(text) {
   );
 }
 
-/**
- * Превращает неуспешный ответ Ollama в UiError.
- * 404 и текст «not found / try pulling» означают отсутствие модели.
- */
-export function httpError(status, payload, raw) {
-  const apiError = payload && typeof payload.error === "string" ? payload.error.trim() : "";
+const HTTP_CODE_RE = /^http_(\d{3})$/;
 
-  if (status === 404 || /not found|try pulling/i.test(apiError)) {
+/**
+ * Превращает RecognizeError из Rust-команды recognize_image в UiError.
+ *
+ * Ошибка приходит объектом { status, code, message }: message уже санитизирован
+ * в Rust, но здесь он проходит повторную чистку — на случай смены бэкенда.
+ */
+export function mapRecognizeErrorToUiError(error) {
+  const code =
+    error && typeof error === "object" && typeof error.code === "string" ? error.code : "";
+  const message = sanitizeTechnical(error && typeof error === "object" ? error.message : "");
+  const httpCode = HTTP_CODE_RE.exec(code);
+  const status =
+    error && typeof error === "object" && typeof error.status === "number"
+      ? error.status
+      : httpCode
+        ? Number(httpCode[1])
+        : null;
+
+  if (code === "http_404") {
     return new UiError(
       "Модель " + MODEL + " не найдена",
       "Скачайте модель командой: ollama pull " + MODEL,
-      "HTTP_" + status + " · " + sanitizeTechnical(apiError),
+      "HTTP_404" + (message ? " · " + message : ""),
+    );
+  }
+
+  if (code === "http_403") {
+    return new UiError(
+      "Ollama отклонила запрос (403)",
+      "Проверьте OLLAMA_ORIGINS в окружении Ollama.",
+      "HTTP_403" + (message ? " · " + message : ""),
+    );
+  }
+
+  if (code === "connection_refused") {
+    return new UiError(
+      "Проверьте, запущен ли Ollama",
+      "Не удалось подключиться к http://localhost:11434. Запустите Ollama (ollama serve) и повторите попытку.",
+      "E_CONNECTION" + (message ? " · " + message : ""),
+    );
+  }
+
+  if (code === "timeout") {
+    return new UiError(
+      "Ollama не ответила за 5 минут",
+      "Модель могла не загрузиться в память. Проверьте ollama ps и повторите попытку.",
+      "E_TIMEOUT" + (message ? " · " + message : ""),
+    );
+  }
+
+  if (status !== null) {
+    return new UiError(
+      "Ollama вернула ошибку (HTTP " + status + ")",
+      message || "Сервер вернул пустой ответ.",
+      "HTTP_" + status,
     );
   }
 
   return new UiError(
-    "Ollama вернула ошибку (HTTP " + status + ")",
-    apiError ? sanitizeTechnical(apiError) : "Сервер вернул пустой ответ.",
-    "HTTP_" + status + (apiError ? "" : " · " + sanitizeTechnical(raw)),
+    "Ollama вернула ошибку",
+    message || "Неизвестная ошибка распознавания.",
+    code ? "E_RECOGNIZE · " + code : "E_RECOGNIZE",
   );
 }
 

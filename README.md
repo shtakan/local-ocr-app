@@ -43,19 +43,21 @@ RAM при работе на CPU).
 - Поле промпта с дефолтом <code>Extract data to JSON format</code>, отправка по <code>Ctrl+Enter</code>.
 - Кодирование файла в Base64 через <code>FileReader</code> с явным лимитом тела
   (20 МБ): слишком большое изображение отклоняется до отправки.
-- POST на <code>http://localhost:11434/api/generate</code> через <code>@tauri-apps/plugin-http</code>:
-  запрос уходит из Rust-ядра Tauri, поэтому CORS не мешает.
+- POST на <code>http://localhost:11434/api/generate</code> через Rust-команду
+  <code>recognize_image</code> (<code>reqwest</code>): запрос уходит из Rust без
+  <code>Origin</code>, поэтому фильтр <code>OLLAMA_ORIGINS</code> не применяется.
 - Очистка ответа регулярным выражением: снимается markdown-обёртка, отрезается текст
   до первого <code>{</code>/<code>[</code>, результат парсится и форматируется с отступом 2.
 - Понятные ошибки: если Ollama не запущена — красное сообщение
   **«Проверьте, запущен ли Ollama»**; отдельно обрабатываются отсутствие модели,
-  тайм-аут, запрет в capabilities и невалидный JSON. В технической строке выводятся
+  отказ Ollama (403), тайм-аут и невалидный JSON. В технической строке выводятся
   только код ошибки и короткое сообщение — без путей и stack trace.
 - Тёмная минималистичная тема, кнопка копирования, отмена запроса, таймер ожидания.
 - Мастер первого запуска: проверка Ollama и модели, установка Ollama через браузер,
   скачивание модели с прогрессом, режим «Пропустить» с напоминанием перед распознаванием.
-- Безопасность: <code>pull_model</code> и <code>check_ollama_status</code> живут в Rust,
-  capabilities для <code>plugin-http</code> не расширялись, shell-плагин не подключён.
+- Безопасность: <code>check_ollama_status</code>, <code>pull_model</code> и
+  <code>recognize_image</code> живут в Rust, capabilities сужены до открытия страницы
+  Ollama, shell-плагин не подключён.
 
 ## Стек
 
@@ -63,12 +65,14 @@ RAM при работе на CPU).
 | ------------- | -------------------------------------------------- |
 | Оболочка      | Tauri 2.13.0 (Rust 1.94+)                          |
 | Frontend      | Vanilla JS + Vite 8.4.1, без фреймворков           |
-| HTTP к Ollama | <code>@tauri-apps/plugin-http</code> 2.10.0        |
+| HTTP к Ollama | <code>reqwest</code> 0.12.28 (Rust)                |
 | OCR-модель    | Ollama 0.40+ + <code>qwen2.5vl:7b</code>           |
 | Тесты         | <code>node --test</code> + <code>cargo test</code> |
 | Проверки      | Prettier, ESLint 10, rustfmt, clippy               |
 
-HTTP в Rust — <code>reqwest</code> 0.12.28 с одним TLS-бэкендом <code>rustls</code>; ссылки открывает <code>tauri-plugin-opener</code> 2.7.3.
+HTTP в Ollama — <code>reqwest</code> 0.12.28 (Rust) с одним TLS-бэкендом
+<code>rustls</code>, распознавание и мастер идут без браузерного fetch; ссылки
+открывает <code>tauri-plugin-opener</code> 2.7.3.
 
 ## Требования
 
@@ -227,20 +231,22 @@ npm run tauri build -- --no-bundle
 
 ### Артефакты релиза v0.1.0
 
-Сборка от 2026-12-03, Windows 11 x64 (Node.js 24.18.0, Rust 1.100.0, Tauri 2.13):
+Сборка от 2026-12-04, Windows 11 x64 (Node.js 24.18.0, Rust 1.100.0, Tauri 2.13):
 
 | Артефакт          | Путь                                                                            | Размер                   | SHA256                                                                        |
 | ----------------- | ------------------------------------------------------------------------------- | ------------------------ | ----------------------------------------------------------------------------- |
-| NSIS (установщик) | <code>src-tauri/target/release/bundle/nsis/Local OCR_0.1.0_x64-setup.exe</code> | 3 853 306 Б (3,68 МиБ)   | <code>9C1C9D2FE9357EE724C50950CEC79F136907D20E55C0906FF232F235187B15A6</code> |
-| MSI               | <code>src-tauri/target/release/bundle/msi/Local OCR_0.1.0_x64_en-US.msi</code>  | 5 603 328 Б (5,34 МиБ)   | <code>1A220E3905326C284624BCE16FF70BBAFEA6DBF66A1B925DF3F85E343B95A320</code> |
-| exe               | <code>src-tauri/target/release/local-ocr-app.exe</code>                         | 15 768 064 Б (15,04 МиБ) | <code>36D3424967F0B987DE814E9CB4F8EC946C2D5F8591EF2E2EA190BD713B591060</code> |
+| NSIS (установщик) | <code>src-tauri/target/release/bundle/nsis/Local OCR_0.1.0_x64-setup.exe</code> | 3 000 418 Б (2,86 МиБ)   | <code>98C03A887C5CE7871DB012CAD8FFADBA9B8D8A0AF65E59213220B2D5B938E74A</code> |
+| MSI               | <code>src-tauri/target/release/bundle/msi/Local OCR_0.1.0_x64_en-US.msi</code>  | 4 358 144 Б (4,16 МиБ)   | <code>F4D840CE2ADDD33BF8D419D64BF307A2AFE9A8663B4982516BDEFD178B6580E3</code> |
+| exe               | <code>src-tauri/target/release/local-ocr-app.exe</code>                         | 12 450 304 Б (11,87 МиБ) | <code>C59BB025D49FAF9F3E6B3B1D3C7C7BC1579F6CB6594BE2BBE9F2098AEA743C50</code> |
 
-Повторный <code>npm run tauri build</code> даёт те же пути и те же имена файлов с версией
-0.1.0, а <code>.msi</code> — тот же размер. Побайтового совпадения нет: NSIS и MSI записывают
-в файл время сборки, а <code>local-ocr-app.exe</code> перепатчивается при бандлинге — поэтому
-SHA256 (и на пару килобайт размер NSIS) у двух сборок одного исходника различается.
-Хэши в таблице относятся к конкретной сборке от 2026-12-03 — сверяйте их с тем файлом,
-который скачали.
+**SHA256 в таблице — снимок конкретной сборки от 2026-12-04.** Повторный
+<code>npm run tauri build</code> даёт те же пути и те же имена файлов с версией 0.1.0,
+а <code>.msi</code> — тот же размер. Побайтового совпадения нет: NSIS и MSI записывают
+в файл время сборки, а <code>local-ocr-app.exe</code> перепатчивается при бандлинге —
+поэтому SHA256 (и на пару килобайт размер NSIS) у двух сборок одного исходника
+различается; сверяйте хэши с тем файлом, который скачали.
+
+Версии в шапке таблицы — фактические на машине сборки: <code>rustc --version</code> → <code>rustc 1.100.0 (0ef1bc386 2026-11-09)</code>, <code>cargo --version</code> → <code>cargo 1.100.0 (3acc79c0c 2026-11-05)</code>, <code>node --version</code> → <code>v24.18.0</code>; Tauri 2.13.0 и <code>reqwest</code> 0.12.28 сверены с <code>cargo tree</code> и <code>npm ls</code>.
 
 При удалении приложения ярлык в меню «Пуск» убирает NSIS-хук
 <code>src-tauri/nsis/hooks.nsh</code> (<code>NSIS_HOOK_PREUNINSTALL</code>): штатная проверка
@@ -256,20 +262,22 @@ Get-FileHash 'Local OCR_0.1.0_x64-setup.exe' -Algorithm SHA256
 ## Проверка релиза
 
 Полный чеклист рассчитан на **чистую Windows 10 VM** без Node.js, Rust, Ollama и
-WebView2. В окружении, где готовился релиз, VM недоступна, поэтому пункты, требующие
-чистой системы, **не пройдены на VM** и не выдаются за выполненные. Колонка «Где»
-показывает фактическое место проверки.
+WebView2. VM в окружении релиза недоступна, поэтому сценарии с Ollama и моделью
+пройдены на **dev-машине с временным изменением окружения**: демон Ollama
+останавливался, модель <code>qwen2.5vl:7b</code> удалялась и скачивалась заново из
+мастера, затем окружение восстанавливалось. Колонка «Где» показывает фактическое
+место проверки.
 
-| №   | Пункт                                                                                                                           | Статус                | Где проверялось                                                                                                                                                               |
-| --- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Установка от обычного пользователя, без прав администратора (per-user)                                                          | Пройдено              | dev-машина, Windows 11 x64: silent-установка `/S`, exit 0 за 0,6 с, каталог `%LOCALAPPDATA%\Local OCR`                                                                        |
-| 2   | Установщик ставит или находит WebView2                                                                                          | Частично              | dev-машина: WebView2 158.0.4370.45 уже был — установщик нашёл его по ключу реестра и пропустил шаг. Ветка `downloadBootstrapper` (скачивание) не выполнялась, нужна чистая VM |
-| 3   | Запуск из меню «Пуск», окно «Local OCR — Ollama»                                                                                | Пройдено              | dev-машина: ярлык `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Local OCR.lnk`, заголовок окна совпал                                                                      |
-| 4   | Мастер: NeedOllama → «Скачать Ollama» → браузер → установка вручную → «Проверить снова» → NeedModel → pull с прогрессом → Ready | Не пройдено на VM     | Нужна чистая VM без Ollama; на dev-машине Ollama и модель уже установлены. Проверен только переход в Ready                                                                    |
-| 5   | Распознавание `docs/receipt-test.png`                                                                                           | Пройдено (dev-машина) | `npm run smoke -- docs/receipt-test.png`: 15,2 с, валидный JSON. В установленном приложении не проверялось — нужен GUI-клик                                                   |
-| 6   | «Пропустить» → основной экран → «Распознать» → «Ollama не готова» с кнопкой «Открыть мастер»                                    | Не пройдено на VM     | Требует состояния «Ollama недоступна»; на dev-машине останавливать Ollama нельзя                                                                                              |
-| 7   | «Ollama установлена, модели нет» → NeedModel → pull → Ready                                                                     | Не пройдено на VM     | Требует чистой VM или удаления модели                                                                                                                                         |
-| 8   | Удаление через «Программы и компоненты» (каталог, ярлык, запись реестра)                                                        | Пройдено              | dev-машина: `uninstall.exe /S`, exit 0; каталог, ярлык и запись реестра удалены; Ollama и `qwen2.5vl:7b` остались — это ожидаемо                                              |
+| №   | Пункт                                                                                                                           | Статус                                               | Где проверялось                                                                                                                                                                                                                                                                                                                                                                           |
+| --- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Установка от обычного пользователя, без прав администратора (per-user)                                                          | Пройдено                                             | dev-машина, Windows 11 x64: silent-установка `/S`, exit 0 за 0,6 с, каталог `%LOCALAPPDATA%\Local OCR`                                                                                                                                                                                                                                                                                    |
+| 2   | Установщик ставит или находит WebView2                                                                                          | Частично                                             | dev-машина: WebView2 158.0.4370.45 уже был — установщик нашёл его по ключу реестра и пропустил шаг. Ветка `downloadBootstrapper` (скачивание) не выполнялась, нужна чистая VM                                                                                                                                                                                                             |
+| 3   | Запуск из меню «Пуск», окно «Local OCR — Ollama»                                                                                | Пройдено                                             | dev-машина: ярлык `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Local OCR.lnk`, заголовок окна совпал                                                                                                                                                                                                                                                                                  |
+| 4   | Мастер: NeedOllama → «Скачать Ollama» → браузер → установка вручную → «Проверить снова» → NeedModel → pull с прогрессом → Ready | Пройдено (dev-машина, временное изменение окружения) | Установленная сборка `%LOCALAPPDATA%\Local OCR`: Ollama остановлена → NeedOllama → «Скачать Ollama» открыл вкладку «Download Ollama on Windows» (`https://ollama.com/download`) → «Проверить снова» → NeedModel (в списке только `qwen2.5:7b`) → pull `qwen2.5vl:7b` с прогрессом (5 % → 100 %) → Ready через 254 с. Ручная установка Ollama не выполнялась: на dev-машине она уже стояла |
+| 5   | Распознавание `docs/receipt-test.png`                                                                                           | Пройдено (dev-машина, дефолтный OLLAMA_ORIGINS)      | Установленная сборка на дефолтном окружении Ollama (без `OLLAMA_ORIGINS`): 6,7 с, валидный JSON в UI, бейдж «JSON», без баннера ошибки. `npm run smoke -- docs/receipt-test.png`: 15,5 с, валидный JSON                                                                                                                                                                                   |
+| 6   | «Пропустить» → основной экран → «Распознать» → «Ollama не готова» с кнопкой «Открыть мастер»                                    | Пройдено (dev-машина, временное изменение окружения) | Установленная сборка, Ollama остановлена: «Пропустить» → основной экран → `docs/receipt-test.png` загружен → «Распознать» → диалог «Ollama не готова» (запрос в Ollama не ушёл) → «Открыть мастер» вернул на NeedOllama за 2,1 с                                                                                                                                                          |
+| 7   | «Ollama установлена, модели нет» → NeedModel → pull → Ready                                                                     | Пройдено (dev-машина, временное изменение окружения) | Установленная сборка: `ollama rm qwen2.5vl:7b` при работающем демоне → «Проверить снова» → NeedModel, в списке моделей только `qwen2.5:7b` → «Скачать qwen2.5vl:7b»: проценты и объём менялись (5 % → 100 %), кнопки отмены pull нет (Roadmap v0.2.0) → Ready                                                                                                                             |
+| 8   | Удаление через «Программы и компоненты» (каталог, ярлык, запись реестра)                                                        | Пройдено                                             | dev-машина: `uninstall.exe /S`, exit 0; каталог, ярлык и запись реестра удалены; Ollama и `qwen2.5vl:7b` остались — это ожидаемо                                                                                                                                                                                                                                                          |
 
 **Что фактически проверено на dev-машине** (Windows 11 x64, WebView2 158):
 
@@ -278,6 +286,10 @@ WebView2. В окружении, где готовился релиз, VM нед
 - приложение стартует, заголовок окна — `Local OCR — Ollama`, поднимается процесс WebView2;
 - мастер находит Ollama и модель и открывает основной экран с подписью «Готово к работе»;
 - удаление чистое: каталог, ярлык и запись реестра исчезают, Ollama и модель не затрагиваются.
+- сценарий 4: `NeedOllama` → «Скачать Ollama» открывает `https://ollama.com/download` → `NeedModel` → pull с прогрессом → `Ready`;
+- сценарий 6: «Пропустить», напоминание «Ollama не готова» и возврат в мастер по кнопке «Открыть мастер»;
+- сценарий 7: `NeedModel` при работающем демоне без модели, скачивание 6 ГБ из мастера, `Ready`;
+- повтор сценария 5 в установленной сборке на дефолтном окружении Ollama (без `OLLAMA_ORIGINS`): 6,7 с и валидный JSON — распознавание идёт из Rust-команды `recognize_image` без `Origin`.
 
 **Как прогнать полный чеклист на VM:**
 
@@ -309,8 +321,8 @@ npm run check
 | <code>npm run lint</code>         | ESLint по JS-файлам                                    |
 | <code>npm run fmt</code>          | проверяет формат Rust (<code>cargo fmt --check</code>) |
 | <code>npm run clippy</code>       | clippy по Rust, предупреждения считаются ошибками      |
-| <code>npm run test:rust</code>    | Rust-тесты: имя модели, NDJSON, ответ /api/tags        |
-| <code>npm test</code>             | все фронтовые юнит-тесты: 37 сценариев                 |
+| <code>npm run test:rust</code>    | Rust-тесты: модель, NDJSON, /api/tags, /api/generate   |
+| <code>npm test</code>             | все фронтовые юнит-тесты: 38 сценариев                 |
 
 ## Тесты
 
@@ -325,9 +337,9 @@ npm run test:all
 - <code>test/onboarding.test.js</code> — 14 сценариев мастера: <code>mapStatusToScreen</code>
   для всех состояний и границ, фильтрация списка моделей, подписи статусов pull,
   проценты и объёмы;
-- <code>test/recognize-utils.test.js</code> — 12 сценариев <code>validateFile</code>,
-  <code>assertBase64Size</code>, <code>sanitizeTechnical</code>, <code>httpError</code> и
-  <code>canRecognize</code>.
+- <code>test/recognize-utils.test.js</code> — 13 сценариев <code>validateFile</code>,
+  <code>assertBase64Size</code>, <code>sanitizeTechnical</code>,
+  <code>mapRecognizeErrorToUiError</code> и <code>canRecognize</code>.
 
 Rust-тесты работают офлайн и не поднимают сервер:
 
@@ -335,11 +347,17 @@ Rust-тесты работают офлайн и не поднимают сер�
 npm run test:rust
 ```
 
-17 тестов. Покрыто: валидация имени модели (path traversal, пробелы, граница 128/129),
-разбор NDJSON прогресса pull (битые строки, <code>total = 0</code>, финальный
-<code>success</code>) и маппинг ответа <code>/api/tags</code> в <code>OllamaStatus</code>
-(пусто, только чужие модели, целевая модель, вариант <code>:latest</code>, а на 5xx —
-<code>Error{code, message}</code>, а не <code>NotRunning</code>).
+25 тестов плюс один сетевой, помеченный <code>#[ignore]</code>. Покрыто: валидация
+имени модели (path traversal, пробелы, граница 128/129), разбор NDJSON прогресса pull
+(битые строки, <code>total = 0</code>, финальный <code>success</code>), маппинг ответа
+<code>/api/tags</code> в <code>OllamaStatus</code> (пусто, только чужие модели, целевая
+модель, вариант <code>:latest</code>, а на 5xx — <code>Error{code, message}</code>, а не
+<code>NotRunning</code>), разбор ответа <code>/api/generate</code> и валидация входа
+<code>recognize_image</code>. Сетевой тест гоняет настоящую команду:
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored recognize_image_live
+```
 
 Реальный end-to-end прогон против запущенной Ollama (нужна модель):
 
@@ -356,9 +374,10 @@ npm run smoke -- docs/receipt-test.png
 1. <code>FileReader.readAsDataURL()</code> читает файл и возвращает data URL; из него
    берётся часть после запятой — чистый Base64. Если строка длиннее 20 МБ
    (<code>MAX_BASE64_BYTES</code>), запрос не отправляется и показывается понятная ошибка.
-2. <code>fetch()</code> из <code>@tauri-apps/plugin-http</code> отправляет POST. В отличие от
-   браузерного fetch, запрос выполняет Rust-ядро Tauri, поэтому политика CORS
-   WebView не применяется.
+2. <code>invoke("recognize_image", { base64, prompt })</code> вызывает Rust-команду:
+   она проверяет вход и отправляет POST через <code>reqwest</code>. Браузерного
+   <code>fetch</code> в пути распознавания больше нет, поэтому ни CORS, ни CSP
+   WebView запрос не затрагивают.
 3. Тело запроса:
 
 ```json
@@ -374,12 +393,16 @@ npm run smoke -- docs/receipt-test.png
 4. Из ответа берётся поле <code>response</code> (там markdown-строка), и
    <code>extractJsonPayload()</code> превращает её в объект.
 
-**Какой HTTP-клиент за что отвечает.** Команды мастера (<code>check_ollama_status</code>,
-<code>pull_model</code>) выполняются в Rust через <code>reqwest</code>: только там удобно задать
-таймауты на подключение и чтение и разобрать NDJSON-поток прогресса. Распознавание
-(<code>recognize</code>) отправляет один обычный POST из фронтенда через
-<code>@tauri-apps/plugin-http</code> — так проще, а CORS всё равно не применяется, потому что
-запрос уходит из Rust-ядра Tauri. CSP WebView эти запросы не затрагивает.
+**Почему без браузерного fetch.** Распознавание идёт через Rust-команду
+<code>recognize_image</code>; запрос НЕ передаёт <code>Origin</code>, поэтому
+<code>OLLAMA_ORIGINS</code> на стороне Ollama не применяется. plugin-http больше не
+используется — его заменила Rust-команда. Команды мастера
+(<code>check_ollama_status</code>, <code>pull_model</code>) тоже живут в Rust: только там
+удобно задать таймауты на подключение и чтение и разобрать NDJSON-поток прогресса.
+CSP WebView эти запросы не затрагивает: в <code>connect-src</code> остались только
+<code>ipc:</code>, <code>http://ipc.localhost</code> и <code>ws://127.0.0.1:1420</code>
+(последний нужен только <code>tauri dev</code>; он живёт в общем
+<code>tauri.conf.json</code>, потому что dev и production используют один конфиг).
 
 ## Очистка JSON
 
@@ -398,19 +421,20 @@ const FENCE_PATTERN = /\x60{3}(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\x60{3}/;
 
 ## Настройки
 
-| Что                 | Где                                                                 | Значение по умолчанию                            |
-| ------------------- | ------------------------------------------------------------------- | ------------------------------------------------ |
-| URL Ollama          | <code>src/main.js</code> → <code>OLLAMA_URL</code>                  | <code>http://localhost:11434/api/generate</code> |
-| Модель              | <code>src/recognize-utils.js</code> → <code>MODEL</code>            | <code>qwen2.5vl:7b</code>                        |
-| Температура         | <code>src/main.js</code> → тело запроса                             | <code>0</code> в <code>options</code>            |
-| Тайм-аут            | <code>src/main.js</code> → <code>REQUEST_TIMEOUT_MS</code>          | 5 минут                                          |
-| Максимальный размер | <code>src/recognize-utils.js</code> → <code>MAX_FILE_BYTES</code>   | 15 МБ                                            |
-| Лимит Base64        | <code>src/recognize-utils.js</code> → <code>MAX_BASE64_BYTES</code> | 20 МБ                                            |
-| Разрешённый домен   | <code>src-tauri/capabilities/default.json</code>                    | <code>http://localhost:11434/**</code>           |
-| CSP и окно          | <code>src-tauri/tauri.conf.json</code>                              | см. файл                                         |
+| Что                 | Где                                                                   | Значение по умолчанию                 |
+| ------------------- | --------------------------------------------------------------------- | ------------------------------------- |
+| URL Ollama          | <code>src-tauri/src/ollama.rs</code> → <code>OLLAMA_BASE_URL</code>   | <code>http://localhost:11434</code>   |
+| Модель              | <code>src-tauri/src/ollama.rs</code> → <code>MODEL</code>             | <code>qwen2.5vl:7b</code>             |
+| Температура         | <code>src-tauri/src/ollama.rs</code> → тело запроса                   | <code>0</code> в <code>options</code> |
+| Тайм-аут            | <code>src-tauri/src/ollama.rs</code> → <code>RECOGNIZE_TIMEOUT</code> | 5 минут (300 с)                       |
+| Максимальный размер | <code>src/recognize-utils.js</code> → <code>MAX_FILE_BYTES</code>     | 15 МБ                                 |
+| Лимит Base64        | <code>src-tauri/src/ollama.rs</code> → <code>MAX_BASE64_BYTES</code>  | 20 МБ                                 |
+| Промпт              | <code>src-tauri/src/ollama.rs</code> → <code>MAX_PROMPT_CHARS</code>  | 8000 символов                         |
+| CSP и окно          | <code>src-tauri/tauri.conf.json</code>                                | см. файл                              |
 
-Если меняете хост/порт Ollama, обновите **и** <code>OLLAMA_URL</code>, **и** список
-<code>allow</code> в capabilities — иначе plugin-http отклонит запрос.
+Если меняете хост/порт Ollama или модель, правьте константы в
+<code>src-tauri/src/ollama.rs</code> и пересобирайте приложение: значения попадают в
+бинарник, из интерфейса они не настраиваются.
 
 ## Структура проекта
 
@@ -419,7 +443,7 @@ local-ocr-app/
 ├── index.html                  # разметка интерфейса
 ├── src/
 │   ├── main.js                 # файл, Base64, запрос, ошибки
-│   ├── recognize-utils.js      # чистые: validateFile, httpError, canRecognize
+│   ├── recognize-utils.js      # чистые: validateFile, mapRecognizeErrorToUiError
 │   ├── onboarding.js           # мастер первого запуска (экраны, pull, диалог)
 │   ├── onboarding-state.js     # чистые функции: статус → экран, проценты, объёмы
 │   ├── json-utils.js           # очистка markdown и парсинг JSON
@@ -427,19 +451,19 @@ local-ocr-app/
 ├── test/
 │   ├── json-utils.test.js      # 11 сценариев очистки JSON
 │   ├── onboarding.test.js      # 14 сценариев логики мастера
-│   ├── recognize-utils.test.js # 12 сценариев файлов и ошибок
+│   ├── recognize-utils.test.js # 13 сценариев файлов и ошибок
 │   └── ollama-smoke.mjs        # end-to-end проверка Ollama
 ├── src-tauri/
 │   ├── Cargo.toml
 │   ├── build.rs
 │   ├── tauri.conf.json         # окно, CSP, сборка
 │   ├── capabilities/
-│   │   └── default.json        # права + scope для localhost:11434
+│   │   └── default.json        # права: core + открытие ollama.com
 │   ├── icons/                  # иконки приложения
 │   └── src/
 │       ├── main.rs
-│       ├── ollama.rs           # check_ollama_status, pull_model, open_ollama_download
-│       └── lib.rs              # Builder + tauri_plugin_http + команды мастера
+│       ├── ollama.rs           # recognize_image, check_ollama_status, pull_model
+│       └── lib.rs              # Builder + opener + invoke_handler
 ├── docs/
 │   ├── app-screenshot.png      # скриншот интерфейса
 │   └── receipt-test.png        # тестовый чек для smoke-проверки
@@ -457,9 +481,8 @@ local-ocr-app/
 
 | Симптом                                                  | Причина                                                                         | Решение                                                                                                                                                                                                                             |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Красное «Проверьте, запущен ли Ollama»                   | Сервер не запущен, другой порт или запрос блокируется                           | Запустите Ollama, проверьте <code>curl http://localhost:11434/api/tags</code>, порт в <code>OLLAMA_URL</code> и в capabilities                                                                                                      |
+| Красное «Проверьте, запущен ли Ollama»                   | Сервер не запущен или слушает другой порт                                       | Запустите Ollama, проверьте <code>curl http://localhost:11434/api/tags</code> и константу <code>OLLAMA_BASE_URL</code> в <code>src-tauri/src/ollama.rs</code>                                                                       |
 | «Модель qwen2.5vl:7b не найдена»                         | Модель не скачана                                                               | <code>ollama pull qwen2.5vl:7b</code>                                                                                                                                                                                               |
-| «Запрос к Ollama запрещён настройками Tauri»             | URL не попадает в <code>allow</code>                                            | Добавьте адрес в <code>src-tauri/capabilities/default.json</code> и перезапустите                                                                                                                                                   |
 | «Ollama не ответила за 5 минут»                          | Первый запрос загружает ~6 ГБ модели в память                                   | Подождите/повторите, проверьте <code>ollama ps</code>; при нехватке RAM используйте модель меньше                                                                                                                                   |
 | «Модель вернула невалидный JSON»                         | VLM добавила пояснения или сломала синтаксис                                    | Уточните промпт: <code>Return only valid JSON, no commentary.</code>                                                                                                                                                                |
 | «403 Restricted», вместо интерфейса страница ошибки Vite | Путь проекта содержит символ <code>~</code>; Vite 7 блокировал любые такие пути | Обновлено до Vite 8.4: блокируются только настоящие 8.3-имена (<code>PROGRA~1</code>), а <code>server.fs.strict</code> включён и разрешает только каталог проекта. При откате на Vite 7 переименуйте каталог                        |
@@ -481,6 +504,9 @@ local-ocr-app/
   тег, публикация артефактов в Release.
 - **Отмена pull в UI**: кнопка «Отменить» у прогресс-бара (сейчас отменить загрузку
   можно только закрытием приложения).
+- **Полная отмена recognize в Rust**: сейчас кнопка «Отменить» только прекращает
+  ожидание во фронтенде — сам HTTP-запрос в Rust живёт до общего таймаута (5 минут);
+  нужен канал отмены, который прерывает и запрос.
 - **NSIS-хук <code>install_ollama</code>**: тихая установка Ollama из установщика.
   Оговорка: понадобится подтверждение UAC и ~700 МБ загрузки, а модель всё равно
   качается отдельно.

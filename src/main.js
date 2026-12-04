@@ -1,19 +1,15 @@
-import { fetch } from "@tauri-apps/plugin-http";
+import { invoke } from "@tauri-apps/api/core";
 import { extractJsonPayload } from "./json-utils.js";
 import { createOnboarding } from "./onboarding.js";
 import {
-  MODEL,
   UiError,
   assertBase64Size,
   canRecognize,
   formatSize,
-  httpError,
+  mapRecognizeErrorToUiError,
   sanitizeTechnical,
   validateFile,
 } from "./recognize-utils.js";
-
-const OLLAMA_URL = "http://localhost:11434/api/generate";
-const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 
 const el = {
   dropzone: document.querySelector("#dropzone"),
@@ -187,32 +183,37 @@ async function fileToBase64(file) {
   return dataUrl.slice(comma + 1);
 }
 
-function errorText(error) {
-  if (!error) return "";
-  if (typeof error === "string") return error;
-  if (error instanceof Error) return error.message || String(error);
-  try {
-    return JSON.stringify(error);
-  } catch {
-    return String(error);
+function abortError() {
+  return new DOMException("Распознавание отменено", "AbortError");
+}
+
+/**
+ * Запускает Rust-команду recognize_image.
+ *
+ * AbortController отменяет только ожидание во фронтенде: invoke не принимает
+ * signal, поэтому сам Rust-запрос продолжается в фоне до своего таймаута
+ * (5 минут). Полная отмена на стороне Rust — Roadmap v0.2.0.
+ */
+async function invokeRecognize(base64, prompt, signal) {
+  if (signal.aborted) throw abortError();
+
+  const pending = invoke("recognize_image", { base64, prompt });
+  const cancelled = new Promise(function (_resolve, reject) {
+    signal.addEventListener(
+      "abort",
+      function () {
+        reject(abortError());
+      },
+      { once: true },
+    );
+  });
+
+  const payload = await Promise.race([pending, cancelled]);
+  const text = payload && typeof payload.response === "string" ? payload.response : "";
+  if (!text.trim()) {
+    throw new UiError("Пустой ответ модели", "Rust-команда вернула ответ без поля response.");
   }
-}
-
-const ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,32}$/;
-
-function errorCode(error) {
-  const code = error && typeof error === "object" ? error.code : "";
-  return typeof code === "string" && ERROR_CODE_RE.test(code) ? code : "";
-}
-
-function technicalDetails(error, prefix) {
-  const parts = [];
-  if (prefix) parts.push(prefix);
-  const code = errorCode(error);
-  if (code) parts.push(code);
-  const message = sanitizeTechnical(errorText(error));
-  if (message) parts.push(message);
-  return parts.join(" · ");
+  return text;
 }
 
 function startTimer() {
@@ -235,16 +236,6 @@ function stopTimer() {
 }
 
 function handleError(error) {
-  if (state.abortReason === "timeout") {
-    showAlert(
-      "Ollama не ответила за 5 минут",
-      "Модель могла не загрузиться в память. Проверьте ollama ps и повторите попытку.",
-      "E_TIMEOUT",
-    );
-    setStatus("Тайм-аут", "error");
-    return;
-  }
-
   if (state.abortReason === "user") {
     setStatus("Распознавание отменено");
     return;
@@ -256,27 +247,18 @@ function handleError(error) {
     return;
   }
 
-  const technical = errorText(error);
+  const uiError = mapRecognizeErrorToUiError(error);
+  const code = error && typeof error === "object" ? error.code : "";
+  const statusText =
+    code === "timeout"
+      ? "Тайм-аут"
+      : code === "connection_refused"
+        ? "Нет соединения с Ollama"
+        : "Ошибка";
 
-  if (/scope|not allowed|permission/i.test(technical)) {
-    showAlert(
-      "Запрос к Ollama запрещён настройками Tauri",
-      "Проверьте адрес в src-tauri/capabilities/default.json и перезапустите приложение.",
-      technicalDetails(error, "E_PERMISSION"),
-    );
-    setStatus("Ошибка", "error");
-    return;
-  }
-
-  showAlert(
-    "Проверьте, запущен ли Ollama",
-    "Не удалось подключиться к " +
-      OLLAMA_URL +
-      ". Запустите Ollama (ollama serve) и повторите попытку.",
-    technicalDetails(error, "E_CONNECTION"),
-  );
-  setStatus("Нет соединения с Ollama", "error");
-  console.error(error);
+  showAlert(uiError.title, uiError.detail, sanitizeTechnical(uiError.tech));
+  setStatus(statusText, "error");
+  if (code !== "timeout") console.error(error);
 }
 
 async function recognize() {
@@ -313,45 +295,12 @@ async function recognize() {
   startTimer();
   setStatus("Ollama обрабатывает изображение…");
 
-  const timeoutId = window.setTimeout(function () {
-    state.abortReason = "timeout";
-    controller.abort();
-  }, REQUEST_TIMEOUT_MS);
-
   try {
     const base64 = await fileToBase64(state.file);
     assertBase64Size(base64);
 
-    const response = await fetch(OLLAMA_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: MODEL,
-        prompt: prompt,
-        images: [base64],
-        stream: false,
-        options: { temperature: 0 },
-      }),
-      signal: controller.signal,
-    });
-
-    const raw = await response.text();
-    let payload = null;
-    try {
-      payload = raw ? JSON.parse(raw) : null;
-    } catch {
-      payload = null;
-    }
-
-    if (!response.ok) {
-      throw httpError(response.status, payload, raw);
-    }
-
-    const modelText = payload && typeof payload.response === "string" ? payload.response : "";
-    if (!modelText.trim()) {
-      throw new UiError("Пустой ответ модели", "Ollama вернула ответ без поля response.");
-    }
-
+    // Таймаут 5 минут живёт в Rust (RECOGNIZE_TIMEOUT); здесь только ожидание.
+    const modelText = await invokeRecognize(base64, prompt, controller.signal);
     const result = extractJsonPayload(modelText);
     state.resultText = result.ok ? result.pretty : result.text;
     el.output.textContent = state.resultText;
@@ -377,7 +326,6 @@ async function recognize() {
   } catch (error) {
     handleError(error);
   } finally {
-    window.clearTimeout(timeoutId);
     stopTimer();
     state.controller = null;
     state.abortReason = null;

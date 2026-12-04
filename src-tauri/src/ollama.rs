@@ -1,8 +1,10 @@
-//! Проверка окружения Ollama, потоковая загрузка модели и открытие страницы загрузки.
+//! Проверка окружения Ollama, потоковая загрузка модели, распознавание
+//! изображения и открытие страницы загрузки.
 //!
-//! Все сетевые запросы выполняются в Rust: scope `http:default` фронтенда
-//! (только `http://localhost:11434/**`) остаётся прежним, а наружу отдаются
-//! безопасные DTO без путей файловой системы и внутренних деталей.
+//! Все сетевые запросы выполняются в Rust: фронтенд вообще не ходит в сеть,
+//! поэтому Ollama не видит Origin `http://tauri.localhost` и не применяет
+//! OLLAMA_ORIGINS-фильтр. Наружу отдаются безопасные DTO без путей файловой
+//! системы и внутренних деталей.
 
 use std::time::Duration;
 
@@ -12,6 +14,8 @@ use tauri::ipc::Channel;
 
 /// Базовый адрес локального API Ollama: пользователь его не настраивает.
 const OLLAMA_BASE_URL: &str = "http://localhost:11434";
+/// Целевая модель: одно имя для проверки, скачивания и распознавания.
+pub const MODEL: &str = "qwen2.5vl:7b";
 /// Единственный адрес, который приложение открывает в браузере.
 const OLLAMA_DOWNLOAD_URL: &str = "https://ollama.com/download";
 
@@ -22,12 +26,22 @@ const PULL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Столько Ollama может молчать между чанками, прежде чем считаем связь потерянной.
 const PULL_READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Общий дедлайн одного распознавания: при первом запросе модель грузится
+/// в память, поэтому 5 минут. Отмены внутри Rust пока нет — Roadmap v0.2.0.
+const RECOGNIZE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Установка соединения с локальной Ollama.
+const RECOGNIZE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Сколько символов промпта принимаем; остальное — invalid_input.
+const MAX_PROMPT_CHARS: usize = 8000;
+/// Base64-тело запроса: 15 МБ файла превращаются примерно в 20 МБ.
+const MAX_BASE64_BYTES: usize = 20 * 1024 * 1024;
+
 /// Ограничение длины имени модели из требований.
 const MAX_MODEL_NAME_LEN: usize = 128;
 /// Максимальная длина одной строки NDJSON: защита от бесконечного буфера.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 /// Сколько символов текста ошибки можно показать пользователю.
-const MAX_ERROR_CHARS: usize = 180;
+const MAX_SHORT_ERROR_CHARS: usize = 200;
 
 const ERR_INVALID_MODEL: &str = "invalid model name";
 const ERR_PULL_CONNECTION: &str =
@@ -36,6 +50,17 @@ const ERR_PULL_STREAM: &str = "Соединение с Ollama прервалос
 const ERR_PULL_SILENT: &str = "Ollama завершила скачивание без подтверждения успеха.";
 const ERR_PULL_GENERIC: &str =
     "Ollama не смогла скачать модель. Проверьте соединение и повторите попытку.";
+const ERR_RECOGNIZE_CONNECTION: &str =
+    "Не удалось подключиться к Ollama. Проверьте, что она запущена, и повторите попытку.";
+const ERR_RECOGNIZE_TIMEOUT: &str =
+    "Ollama не ответила за 5 минут. Модель могла не загрузиться в память.";
+const ERR_RECOGNIZE_INVALID: &str = "Ollama вернула ответ неизвестного формата.";
+const ERR_INPUT_IMAGE_EMPTY: &str = "Изображение не передано.";
+const ERR_INPUT_IMAGE_LARGE: &str = "Изображение больше 20 МБ в Base64.";
+const ERR_INPUT_IMAGE_FORMAT: &str = "Изображение передано в неверном формате.";
+const ERR_INPUT_PROMPT_EMPTY: &str = "Промпт пустой.";
+const ERR_INPUT_PROMPT_LONG: &str = "Промпт длиннее 8000 символов.";
+const ERR_INPUT_PROMPT_NULL: &str = "Промпт содержит недопустимые символы.";
 
 /// Состояние окружения, которое получает мастер первого запуска.
 ///
@@ -149,10 +174,8 @@ fn is_name_char(ch: char) -> bool {
 ///
 /// Ollama всегда отдаёт имя с тегом, но допускаем и `:latest`, и имя без тега.
 pub fn is_target_model(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "qwen2.5vl:7b" | "qwen2.5vl:latest" | "qwen2.5vl"
-    )
+    let normalized = name.trim().to_ascii_lowercase();
+    normalized == MODEL || normalized == "qwen2.5vl:latest" || normalized == "qwen2.5vl"
 }
 
 /// Превращает тело ответа `/api/tags` в состояние для мастера.
@@ -240,17 +263,27 @@ pub fn percent_of(completed: u64, total: u64) -> u8 {
 }
 
 /// Оставляет от текста ошибки одну строку без путей и stack trace.
-fn sanitize_error_message(raw: &str) -> String {
+///
+/// Возвращает пустую строку, если после чистки не осталось ничего безопасного.
+fn sanitize_short(raw: &str) -> String {
     let first_line = raw.lines().next().unwrap_or_default().trim();
     let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned: String = collapsed.chars().filter(|ch| !ch.is_control()).collect();
 
     if cleaned.is_empty() || looks_like_internal(&cleaned) {
-        return ERR_PULL_GENERIC.to_string();
+        return String::new();
     }
 
-    let truncated: String = cleaned.chars().take(MAX_ERROR_CHARS).collect();
-    format!("Ollama: {truncated}")
+    cleaned.chars().take(MAX_SHORT_ERROR_CHARS).collect()
+}
+
+/// Текст ошибки pull: одна безопасная строка с префиксом «Ollama:».
+fn sanitize_error_message(raw: &str) -> String {
+    let cleaned = sanitize_short(raw);
+    if cleaned.is_empty() {
+        return ERR_PULL_GENERIC.to_string();
+    }
+    format!("Ollama: {cleaned}")
 }
 
 fn looks_like_internal(text: &str) -> bool {
@@ -423,6 +456,170 @@ pub fn open_ollama_download(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|_| {
             "Не удалось открыть браузер. Откройте https://ollama.com/download вручную.".to_string()
         })
+}
+
+/// Успешный ответ распознавания: только текст модели.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecognizeResponse {
+    pub response: String,
+}
+
+/// Ошибка распознавания в форме, пригодной для фронтенда.
+///
+/// `code` — короткий машинный код (`http_<код>`, `connection_refused`,
+/// `timeout`, `invalid_response`, `invalid_input`); `message` уже санитизирован:
+/// без путей и stack trace, не длиннее 200 символов.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecognizeError {
+    pub status: Option<u16>,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GenerateResponse {
+    #[serde(default)]
+    response: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GenerateErrorBody {
+    #[serde(default)]
+    error: Option<String>,
+}
+
+fn recognize_error(code: &str, message: &str) -> RecognizeError {
+    RecognizeError {
+        status: None,
+        code: code.to_string(),
+        message: message.to_string(),
+    }
+}
+
+/// Проверяет вход команды распознавания: без сети и без копирования Base64.
+pub(crate) fn validate_recognize_input(base64: &str, prompt: &str) -> Result<(), RecognizeError> {
+    if base64.is_empty() {
+        return Err(recognize_error("invalid_input", ERR_INPUT_IMAGE_EMPTY));
+    }
+    if base64.len() > MAX_BASE64_BYTES {
+        return Err(recognize_error("invalid_input", ERR_INPUT_IMAGE_LARGE));
+    }
+
+    // Base64 — это ASCII без пробелов. Сначала проверяем края (дешёвый признак
+    // порчи кодировки), затем все байты: перевод строки внутри сломал бы
+    // JSON-поле `images`.
+    let bytes = base64.as_bytes();
+    if bytes.first().is_some_and(|byte| !byte.is_ascii())
+        || bytes.last().is_some_and(|byte| !byte.is_ascii())
+        || bytes
+            .iter()
+            .any(|byte| !byte.is_ascii() || byte.is_ascii_whitespace())
+    {
+        return Err(recognize_error("invalid_input", ERR_INPUT_IMAGE_FORMAT));
+    }
+
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err(recognize_error("invalid_input", ERR_INPUT_PROMPT_EMPTY));
+    }
+    if prompt.chars().count() > MAX_PROMPT_CHARS {
+        return Err(recognize_error("invalid_input", ERR_INPUT_PROMPT_LONG));
+    }
+    if prompt.contains('\0') {
+        return Err(recognize_error("invalid_input", ERR_INPUT_PROMPT_NULL));
+    }
+
+    Ok(())
+}
+
+/// Разбирает ответ `/api/generate` без сети: тесты гоняют его напрямую.
+///
+/// 2xx требует непустое строковое поле `response`; иначе — `invalid_response`.
+/// Не-2xx превращается в `http_<код>` с санитизированным текстом ошибки.
+pub(crate) fn parse_recognize_response(
+    status: u16,
+    body: &str,
+) -> Result<RecognizeResponse, RecognizeError> {
+    if (200..300).contains(&status) {
+        let parsed: GenerateResponse = serde_json::from_str(body)
+            .map_err(|_| recognize_error("invalid_response", ERR_RECOGNIZE_INVALID))?;
+        let response = parsed.response.unwrap_or_default();
+        if response.trim().is_empty() {
+            return Err(recognize_error("invalid_response", ERR_RECOGNIZE_INVALID));
+        }
+        return Ok(RecognizeResponse { response });
+    }
+
+    let api_error = serde_json::from_str::<GenerateErrorBody>(body)
+        .ok()
+        .and_then(|parsed| parsed.error)
+        .unwrap_or_default();
+    let message = sanitize_short(&api_error);
+
+    Err(RecognizeError {
+        status: Some(status),
+        code: format!("http_{status}"),
+        message: if message.is_empty() {
+            format!("Ollama ответила кодом {status}.")
+        } else {
+            message
+        },
+    })
+}
+
+/// Распознаёт изображение через `/api/generate` из Rust.
+///
+/// Клиент НЕ передаёт Origin, поэтому Ollama не применяет OLLAMA_ORIGINS-фильтр;
+/// это осознанно устраняет 403, который был у frontend plugin-http с origin
+/// `http://tauri.localhost`.
+///
+/// Отмена в UI (AbortController) прекращает только ожидание во фронтенде: сам
+/// HTTP-запрос живёт до общего таймаута. Полная отмена в Rust — Roadmap v0.2.0.
+#[tauri::command]
+pub async fn recognize_image(
+    base64: String,
+    prompt: String,
+) -> Result<RecognizeResponse, RecognizeError> {
+    validate_recognize_input(&base64, &prompt)?;
+    let prompt = prompt.trim().to_string();
+    request_recognize(&base64, &prompt).await
+}
+
+async fn request_recognize(
+    base64: &str,
+    prompt: &str,
+) -> Result<RecognizeResponse, RecognizeError> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(RECOGNIZE_CONNECT_TIMEOUT)
+        .timeout(RECOGNIZE_TIMEOUT)
+        .build()
+        .map_err(|_| recognize_error("connection_refused", ERR_RECOGNIZE_CONNECTION))?;
+
+    // Origin не выставляем: именно его отсутствие обходит OLLAMA_ORIGINS-фильтр.
+    let response = client
+        .post(format!("{OLLAMA_BASE_URL}/api/generate"))
+        .json(&serde_json::json!({
+            "model": MODEL,
+            "prompt": prompt,
+            "images": [base64],
+            "stream": false,
+            "options": { "temperature": 0 }
+        }))
+        .send()
+        .await
+        .map_err(classify_transport_error)?;
+
+    let status = response.status().as_u16();
+    let body = response.text().await.map_err(classify_transport_error)?;
+    parse_recognize_response(status, &body)
+}
+
+fn classify_transport_error(error: reqwest::Error) -> RecognizeError {
+    if error.is_timeout() {
+        recognize_error("timeout", ERR_RECOGNIZE_TIMEOUT)
+    } else {
+        recognize_error("connection_refused", ERR_RECOGNIZE_CONNECTION)
+    }
 }
 
 #[cfg(test)]
@@ -621,6 +818,104 @@ mod tests {
     }
 
     #[test]
+    fn parses_successful_recognize_response() {
+        let parsed = parse_recognize_response(200, r#"{"response":"{}"}"#)
+            .expect("ответ должен разбираться");
+        assert_eq!(parsed.response, "{}");
+    }
+
+    #[test]
+    fn rejects_empty_model_response() {
+        assert_eq!(
+            parse_recognize_response(200, r#"{"response":""}"#)
+                .unwrap_err()
+                .code,
+            "invalid_response"
+        );
+    }
+
+    #[test]
+    fn rejects_missing_response_field() {
+        assert_eq!(
+            parse_recognize_response(200, r#"{"other":"x"}"#)
+                .unwrap_err()
+                .code,
+            "invalid_response"
+        );
+    }
+
+    #[test]
+    fn rejects_broken_recognize_json() {
+        assert_eq!(
+            parse_recognize_response(200, "not json").unwrap_err().code,
+            "invalid_response"
+        );
+    }
+
+    #[test]
+    fn maps_recognize_http_error() {
+        let forbidden =
+            parse_recognize_response(403, r#"{"error":"origin not allowed"}"#).unwrap_err();
+        assert_eq!(forbidden.status, Some(403));
+        assert_eq!(forbidden.code, "http_403");
+        assert!(forbidden.message.contains("origin not allowed"));
+
+        let missing =
+            parse_recognize_response(404, r#"{"error":"model 'qwen2.5vl:7b' not found"}"#)
+                .unwrap_err();
+        assert_eq!(missing.status, Some(404));
+        assert_eq!(missing.code, "http_404");
+        assert!(missing.message.contains("not found"));
+
+        let broken = parse_recognize_response(500, "").unwrap_err();
+        assert_eq!(broken.code, "http_500");
+        assert_eq!(broken.message, "Ollama ответила кодом 500.");
+    }
+
+    #[test]
+    fn sanitize_short_removes_windows_path() {
+        let cleaned = sanitize_short(r"failed to open C:\Users\oleg\secret\blob: denied");
+        assert!(!cleaned.contains("Users"));
+        assert!(!cleaned.contains('\\'));
+    }
+
+    #[test]
+    fn rejects_invalid_recognize_input() {
+        assert_eq!(
+            validate_recognize_input("", "prompt").unwrap_err().code,
+            "invalid_input"
+        );
+
+        let oversized = "A".repeat(MAX_BASE64_BYTES + 1);
+        assert_eq!(
+            validate_recognize_input(&oversized, "prompt")
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+
+        for base64 in ["AAAA BBBB", "AAAA\nBBBB", "AAAA\tBBBB"] {
+            assert_eq!(
+                validate_recognize_input(base64, "prompt").unwrap_err().code,
+                "invalid_input"
+            );
+        }
+
+        let long_prompt = "a".repeat(MAX_PROMPT_CHARS + 1);
+        for prompt in ["", "   ", long_prompt.as_str(), "prompt\0x"] {
+            assert_eq!(
+                validate_recognize_input("QUJD", prompt).unwrap_err().code,
+                "invalid_input"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_valid_recognize_input() {
+        assert!(validate_recognize_input("QUJDRA==", "  Extract data to JSON  ").is_ok());
+    }
+
+    #[test]
     fn reports_server_error_without_paths() {
         match parse_pull_line(r#"{"error":"pull model manifest: file does not exist"}"#) {
             PullLine::Failed(message) => {
@@ -633,6 +928,63 @@ mod tests {
         match parse_pull_line(r#"{"error":"open C:\\Users\\secret\\blob: denied"}"#) {
             PullLine::Failed(message) => assert_eq!(message, ERR_PULL_GENERIC),
             other => panic!("ожидали Failed, получили {other:?}"),
+        }
+    }
+
+    /// Живой прогон настоящей команды: нужна запущенная Ollama с qwen2.5vl:7b.
+    ///
+    /// `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored recognize_image_live`
+    ///
+    /// Запрос уходит без Origin — ровно так, как его делает UI после отказа от
+    /// plugin-http.
+    #[test]
+    #[ignore = "требует запущенную Ollama с моделью qwen2.5vl:7b"]
+    fn recognize_image_live() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/receipt-test.png");
+        let bytes = std::fs::read(path).expect("docs/receipt-test.png не найден");
+        let base64 = base64_encode(&bytes);
+        assert!(validate_recognize_input(&base64, "Extract data to JSON format").is_ok());
+
+        let started = std::time::Instant::now();
+        let result = tauri::async_runtime::block_on(recognize_image(
+            base64,
+            "Extract data to JSON format".to_string(),
+        ));
+        let elapsed = started.elapsed();
+
+        let response = result.expect("recognize_image вернула ошибку");
+        assert!(!response.response.trim().is_empty());
+        println!(
+            "recognition ok: {:?}, {} символов: {}",
+            elapsed,
+            response.response.len(),
+            response.response.chars().take(160).collect::<String>()
+        );
+    }
+
+    /// Стандартный Base64 с паддингом — в тесте, чтобы не тянуть зависимость.
+    fn base64_encode(bytes: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(ALPHABET[((triple >> 12) & 0x3f) as usize] as char);
+            push_base64(&mut out, ALPHABET, triple, 6, chunk.len() > 1);
+            push_base64(&mut out, ALPHABET, triple, 0, chunk.len() > 2);
+        }
+        out
+    }
+
+    fn push_base64(out: &mut String, alphabet: &[u8; 64], triple: u32, shift: u32, keep: bool) {
+        if keep {
+            out.push(alphabet[((triple >> shift) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
         }
     }
 }
